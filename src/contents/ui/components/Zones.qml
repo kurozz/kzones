@@ -9,6 +9,8 @@ Item {
     property var config
     property int currentLayout
     property int highlightedZone
+    property var selectedZones: []
+    property bool spanningMode: false
     property int layoutIndex
 
     property alias repeater: repeater
@@ -29,6 +31,7 @@ Item {
             property var indicatorPos: modelData?.indicator?.position || "center"
 
             property bool active: ( highlightedZone == zoneIndex && currentLayout == layoutIndex )
+            property bool selected: spanningMode && selectedZones.includes(zoneIndex) && currentLayout == layoutIndex
 
             x: ((modelData.x / 100) * (clientArea.width - zonePadding)) + zonePadding
             y: ((modelData.y / 100) * (clientArea.height - zonePadding)) + zonePadding
@@ -95,15 +98,15 @@ Item {
                 id: zoneBorder
                 anchors.fill: parent
                 color: "transparent"
-                border.color: (active) ? modelData.color || colorHelper.accentColor : "transparent"
-                border.width: 3
+                border.color: (active || selected) ? modelData.color || colorHelper.accentColor : "transparent"
+                border.width: selected ? 4 : (active ? 3 : 0)
                 radius: 8
             }
 
             // zone background
             Rectangle {
                 id: zoneBackground
-                opacity: (highlightedZone == zoneIndex) ? 0.1 : 0
+                opacity: selected ? 0.15 : (active ? 0.1 : 0)
                 anchors.fill: parent
                 color: modelData.color || colorHelper.accentColor
                 radius: 8

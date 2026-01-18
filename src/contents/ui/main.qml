@@ -31,6 +31,10 @@ PlasmaCore.Dialog {
     property bool showZoneOverlay: config.zoneOverlayShowWhen == 0
     property var errors: []
 
+    // Zone spanning properties
+    property bool spanningMode: false
+    property var selectedZones: []
+
     title: "KZones Overlay"
     location: PlasmaCore.Types.Desktop
     type: PlasmaCore.Dialog.OnScreenDisplay
@@ -82,6 +86,8 @@ PlasmaCore.Dialog {
             showOsdMessages: KWin.readConfig("showOsdMessages", true),
             // fade windows while moving
             fadeWindowsWhileMoving: KWin.readConfig("fadeWindowsWhileMoving", false),
+            // enable zone spanning (combine multiple zones)
+            enableZoneSpanning: KWin.readConfig("enableZoneSpanning", true),
             // auto snap all windows
             autoSnapAllNew: KWin.readConfig("autoSnapAllNew", false),
             // layouts
@@ -124,6 +130,9 @@ PlasmaCore.Dialog {
         zoneSelector.near = false;
         highlightedZone = -1;
         showZoneOverlay = config.zoneOverlayShowWhen == 0;
+        // reset spanning state
+        spanningMode = false;
+        selectedZones = [];
     }
 
     function refreshClientArea() {
@@ -238,6 +247,65 @@ PlasmaCore.Dialog {
             client.setMaximize(false, false);
             client.frameGeometry = newGeometry;
         }
+    }
+
+    function calculateCombinedGeometry(zoneIndices) {
+        if (zoneIndices.length === 0) return null;
+
+        const currentZones = repeaterLayout.itemAt(currentLayout);
+
+        let minX = Infinity, minY = Infinity;
+        let maxX = -Infinity, maxY = -Infinity;
+
+        for (let i = 0; i < zoneIndices.length; i++) {
+            const zoneItem = currentZones.repeater.itemAt(zoneIndices[i]);
+            const itemGlobal = zoneItem.mapToGlobal(Qt.point(0, 0));
+
+            minX = Math.min(minX, itemGlobal.x);
+            minY = Math.min(minY, itemGlobal.y);
+            maxX = Math.max(maxX, itemGlobal.x + zoneItem.width);
+            maxY = Math.max(maxY, itemGlobal.y + zoneItem.height);
+        }
+
+        return Qt.rect(
+            Math.round(minX),
+            Math.round(minY),
+            Math.round(maxX - minX),
+            Math.round(maxY - minY)
+        );
+    }
+
+    function moveClientToZones(client, zoneIndices) {
+        if (!checkFilter(client)) return;
+        if (!zoneIndices || zoneIndices.length === 0) return;
+
+        log("Moving client " + client.resourceClass.toString() + " to zones " + JSON.stringify(zoneIndices));
+
+        refreshClientArea();
+
+        // Save old geometry if needed
+        if (config.rememberWindowGeometries && client.zone == -1) {
+            client.oldGeometry = {
+                x: client.frameGeometry.x,
+                y: client.frameGeometry.y,
+                width: client.frameGeometry.width,
+                height: client.frameGeometry.height
+            };
+        }
+
+        const newGeometry = calculateCombinedGeometry(zoneIndices);
+        if (newGeometry) {
+            log("Combined geometry: " + JSON.stringify(newGeometry));
+            client.setMaximize(false, false);
+            client.frameGeometry = newGeometry;
+        }
+
+        // Save properties - use first zone for compatibility
+        client.zone = zoneIndices[0];
+        client.zones = zoneIndices.slice();
+        client.layout = currentLayout;
+        client.desktop = Workspace.currentDesktop;
+        client.activity = Workspace.currentActivity;
     }
 
     function saveClientProperties(client, zone) {
@@ -545,8 +613,8 @@ PlasmaCore.Dialog {
 
             if (config.fadeWindowsWhileMoving) {
                 for (let i = 0; i < Workspace.stackingOrder.length; i++) {
-                    const client = Workspace.stackingOrder[i];
-                    client.opacity = client.previousOpacity || 1;
+                    const c = Workspace.stackingOrder[i];
+                    c.opacity = c.previousOpacity || 1;
                 }
             }
 
@@ -554,11 +622,21 @@ PlasmaCore.Dialog {
                 log("Move end " + client.resourceClass.toString());
                 if (moved) {
                     if (shown) {
-                        moveClientToZone(client, highlightedZone);
+                        // Check if spanning mode is active with multiple zones
+                        if (spanningMode && selectedZones.length > 1) {
+                            moveClientToZones(client, selectedZones);
+                        } else if (highlightedZone != -1) {
+                            moveClientToZone(client, highlightedZone);
+                        } else {
+                            saveClientProperties(client, -1);
+                        }
                     } else {
                         saveClientProperties(client, -1);
                     }
                 }
+                // Reset spanning state
+                spanningMode = false;
+                selectedZones = [];
                 hide();
             }  else if (resizing) {
                 matchZone(client);
@@ -684,6 +762,32 @@ PlasmaCore.Dialog {
         onSnapAllWindows: {
             moveAllClientsToClosestZone();
         }
+
+        onToggleSpanningMode: {
+            if (!config.enableZoneSpanning) {
+                osdDbus.exec("Zone spanning is disabled");
+                return;
+            }
+            if (moving && shown) {
+                if (!spanningMode) {
+                    // Activate spanning - lock current zone
+                    if (highlightedZone != -1) {
+                        spanningMode = true;
+                        selectedZones = [highlightedZone];
+                        log("Spanning mode activated, starting with zone " + highlightedZone);
+                        osdDbus.exec("Zone Spanning: ON");
+                    } else {
+                        osdDbus.exec("Hover over a zone first");
+                    }
+                } else {
+                    // Deactivate spanning
+                    spanningMode = false;
+                    selectedZones = [];
+                    log("Spanning mode deactivated");
+                    osdDbus.exec("Zone Spanning: OFF");
+                }
+            }
+        }
     }
 
     Component.onCompleted: {
@@ -781,6 +885,14 @@ PlasmaCore.Dialog {
                 if (hoveringZone != highlightedZone) {
                     log("Highlighting zone " + hoveringZone + " in layout " + currentLayout);
                     highlightedZone = hoveringZone;
+
+                    // In spanning mode, add new zones to selection
+                    if (spanningMode && hoveringZone != -1) {
+                        if (!selectedZones.includes(hoveringZone)) {
+                            selectedZones = selectedZones.concat([hoveringZone]);
+                            log("Added zone " + hoveringZone + " to spanning selection: " + JSON.stringify(selectedZones));
+                        }
+                    }
                 }
 
             }
@@ -841,6 +953,8 @@ PlasmaCore.Dialog {
                     config: mainDialog.config
                     currentLayout: mainDialog.currentLayout
                     highlightedZone: mainDialog.highlightedZone
+                    selectedZones: mainDialog.selectedZones
+                    spanningMode: mainDialog.spanningMode
                     layoutIndex: index
                     visible: index == mainDialog.currentLayout
                 }

@@ -177,4 +177,15 @@ Item {
             snapAllWindows()
         }
     }
+
+    signal toggleSpanningMode()
+
+    ShortcutHandler {
+        name: "KZones: Toggle zone spanning mode"
+        text: "KZones: Toggle zone spanning mode"
+        sequence: "Ctrl+Alt+E"
+        onActivated: {
+            toggleSpanningMode()
+        }
+    }
 }
